@@ -1,0 +1,1 @@
+import {NextResponse} from 'next/server';import {destroySession} from '@/lib/auth';import {requireSameOrigin} from '@/lib/http';export async function POST(req:Request){const o=requireSameOrigin(req);if(o)return o;await destroySession();return NextResponse.json({ok:true})}

@@ -1,0 +1,1 @@
+import {prisma} from './prisma';import {DEFAULT_SETTINGS} from './defaults';export async function ensureSettings(userId:string){return prisma.settings.upsert({where:{userId},update:{},create:{userId,...DEFAULT_SETTINGS}})}export function serializeSettings(s:any){const{id,userId,createdAt,updatedAt,...rest}=s;return rest}

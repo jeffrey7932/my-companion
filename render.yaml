@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: my-companion
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npx prisma db push && npm start
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: my-companion-db
+          property: connectionString
+      - key: DIRECT_URL
+        fromDatabase:
+          name: my-companion-db
+          property: connectionString
+      - key: SYBIL_API_BASE_URL
+        value: https://api.hub.sybil.com/v1
+      - key: SYBIL_API_KEY
+        sync: false
+      - key: SETUP_TOKEN
+        generateValue: true
+databases:
+  - name: my-companion-db
+    plan: free

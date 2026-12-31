@@ -1,0 +1,1 @@
+const b=new Map<string,{count:number,resetAt:number}>();export function rateLimit(key:string,limit:number,ms:number){const now=Date.now(),x=b.get(key);if(!x||x.resetAt<=now){b.set(key,{count:1,resetAt:now+ms});return{ok:true}}if(x.count>=limit)return{ok:false};x.count++;return{ok:true}}
