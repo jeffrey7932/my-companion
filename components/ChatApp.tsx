@@ -13,6 +13,8 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [imageSize, setImageSize] = useState('1024x1024');
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
   const bottom = useRef<HTMLDivElement | null>(null);
@@ -105,6 +107,35 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
     }
   }
 
+  async function generate() {
+    const text = input.trim();
+    if (!text || generating || sending) return;
+    setInput('');
+    setGenerating(true);
+    setError('');
+    const aid = 'a' + Date.now();
+    const uid = 'u' + Date.now();
+    setMsgs((m) => [...m, { id: uid, role: 'user', content: 'Generate an image: ' + text }, { id: aid, role: 'assistant', content: 'Generating image…' }]);
+    try {
+      const r = await fetch('/api/images', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId: active, prompt: text, size: imageSize }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d?.error || 'Image generation failed');
+      setMsgs((m) => m.map((x) => (x.id === aid ? { ...x, content: '![Generated image](' + d.imageUrl + ')' } : x)));
+      await load();
+      if (d.conversationId && d.conversationId !== active) setActive(d.conversationId);
+    } catch (e: any) {
+      setError(e?.message || 'Image generation failed');
+      setInput(text);
+      setMsgs((m) => m.filter((x) => x.id !== aid && x.id !== uid));
+    } finally {
+      setGenerating(false);
+    }
+  }
+
   if (!initialUser?.ageConfirmedAt) {
     return (
       <main className="flex min-h-dvh items-center justify-center">
@@ -190,7 +221,17 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
             {msgs.map((m) => (
               <div key={m.id} className={m.role === 'user' ? 'flex justify-end' : 'flex'}>
                 <div className={`max-w-[88%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm ${m.role === 'user' ? 'bg-rose-600' : 'bg-white/10'}`}>
-                  {m.content || '…'}
+                  {(() => {
+                    const img = m.content.match(/^!\[Generated image\]\((\/api\/images\/[A-Za-z0-9_-]+)\)$/);
+                    if (img) return (
+                      <span className="block">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={img[1]} alt={'Image from ' + companionName} className="max-w-full rounded-xl" />
+                        <a className="mt-2 inline-block text-xs underline" href={img[1]} download>Download image</a>
+                      </span>
+                    );
+                    return m.content || '…';
+                  })()}
                 </div>
               </div>
             ))}
@@ -208,9 +249,17 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
               }}
-              placeholder={'Message ' + companionName}
+              placeholder={'Message ' + companionName + ' — or describe an image and tap Image'}
             />
-            <button className="btn btn-primary" disabled={sending || !input.trim()} onClick={send}>Send</button>
+            <select aria-label="Image size" className="input !w-auto" value={imageSize} onChange={(e) => setImageSize(e.target.value)}>
+              <option value="1024x1024">Square</option>
+              <option value="1024x1536">Portrait</option>
+              <option value="1536x1024">Wide</option>
+            </select>
+            <button className="btn btn-ghost" disabled={generating || sending || !input.trim()} onClick={generate} title="Generate an image from your text">
+              {generating ? 'Generating…' : '🖼 Image'}
+            </button>
+            <button className="btn btn-primary" disabled={sending || generating || !input.trim()} onClick={send}>Send</button>
           </div>
         </div>
       </main>
