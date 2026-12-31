@@ -17,7 +17,12 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
   const [imageSize, setImageSize] = useState('1024x1024');
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<any>(null);
+  const voiceInputBaseRef = useRef('');
 
   async function load(): Promise<Conv[]> {
     try {
@@ -59,6 +64,81 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
     try { bottom.current?.scrollIntoView({ behavior: 'smooth' }); } catch { /* noop */ }
   }, [msgs]);
 
+  useEffect(() => {
+    try { setVoiceEnabled(localStorage.getItem('voiceEnabled') === 'true'); } catch { /* noop */ }
+    return () => {
+      recognitionRef.current?.abort?.();
+      if (typeof window !== 'undefined') window.speechSynthesis?.cancel();
+    };
+  }, []);
+
+  function toggleVoice() {
+    const enabled = !voiceEnabled;
+    setVoiceEnabled(enabled);
+    try { localStorage.setItem('voiceEnabled', String(enabled)); } catch { /* noop */ }
+    if (!enabled && typeof window !== 'undefined') window.speechSynthesis?.cancel();
+  }
+
+  function speak(messageId: string, text: string) {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const cleanText = text
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[#*_`>[\]()]/g, '')
+      .trim();
+    if (!cleanText) return;
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.onend = () => setSpeakingId(null);
+    utterance.onerror = () => setSpeakingId(null);
+    const voices = window.speechSynthesis.getVoices();
+    const preferred = voices.find((voice) => /^en/i.test(voice.lang));
+    if (preferred) utterance.voice = preferred;
+    setSpeakingId(messageId);
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function toggleListening() {
+    if (listening) {
+      recognitionRef.current?.stop?.();
+      setListening(false);
+      return;
+    }
+    if (typeof window === 'undefined') return;
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setError('Voice input is not supported by this browser.');
+      return;
+    }
+    voiceInputBaseRef.current = input;
+    const recognition = new SpeechRecognition();
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = 'en-US';
+    recognition.onresult = (event: any) => {
+      let transcript = '';
+      for (let i = 0; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+      }
+      const base = voiceInputBaseRef.current;
+      const separator = base && !/\s$/.test(base) ? ' ' : '';
+      setInput(base + separator + transcript);
+    };
+    recognition.onerror = (event: any) => {
+      setListening(false);
+      if (event?.error && event.error !== 'no-speech') setError('Voice input failed: ' + event.error);
+    };
+    recognition.onend = () => setListening(false);
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setListening(true);
+      setError('');
+    } catch {
+      setError('Could not start voice input.');
+      setListening(false);
+    }
+  }
+
   async function send() {
     const text = input.trim();
     if (!text || sending) return;
@@ -89,6 +169,7 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
         full += dec.decode(value, { stream: true });
         setMsgs((m) => m.map((x) => (x.id === aid ? { ...x, content: full } : x)));
       }
+      if (voiceEnabled) speak(aid, full);
       await load();
       if (nid && nid !== active) setActive(nid);
       if (settings.memoryEnabled && (nid || active)) {
@@ -212,6 +293,14 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
         <header className="flex items-center gap-3 px-4 py-3 border-b border-white/10">
           <button className="btn btn-ghost lg:hidden" onClick={() => setOpen(true)}>☰</button>
           <h1 className="font-semibold">{companionName}</h1>
+          <button
+            className={`btn btn-ghost ml-auto ${voiceEnabled ? 'border-rose-400/60 text-rose-300' : ''}`}
+            onClick={toggleVoice}
+            aria-pressed={voiceEnabled}
+            title={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'}
+          >
+            {voiceEnabled ? '🔊 Voice on' : '🔇 Voice off'}
+          </button>
         </header>
         <section className="flex-1 overflow-y-auto px-4 py-6">
           <div className="max-w-3xl mx-auto space-y-4">
@@ -230,7 +319,28 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
                         <a className="mt-2 inline-block text-xs underline" href={img[1]} download>Download image</a>
                       </span>
                     );
-                    return m.content || '…';
+                    return (
+                      <div>
+                        {m.role === 'assistant' && m.content && (
+                          <button
+                            className="float-right ml-3 mb-1 rounded-full px-2 py-1 text-xs hover:bg-white/10"
+                            onClick={() => {
+                              if (speakingId === m.id) {
+                                window.speechSynthesis?.cancel();
+                                setSpeakingId(null);
+                              } else {
+                                speak(m.id, m.content);
+                              }
+                            }}
+                            aria-label={speakingId === m.id ? 'Stop speaking' : 'Speak this reply'}
+                            title={speakingId === m.id ? 'Stop speaking' : 'Speak this reply'}
+                          >
+                            {speakingId === m.id ? '⏹' : '🔊'}
+                          </button>
+                        )}
+                        {m.content || '…'}
+                      </div>
+                    );
                   })()}
                 </div>
               </div>
@@ -251,6 +361,14 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
               }}
               placeholder={'Message ' + companionName + ' — or describe an image and tap Image'}
             />
+            <button
+              className={`btn btn-ghost ${listening ? 'border-red-400/70 bg-red-500/20 text-red-200' : ''}`}
+              onClick={toggleListening}
+              aria-pressed={listening}
+              title={listening ? 'Stop voice input' : 'Start voice input'}
+            >
+              {listening ? '● Listening' : '🎤'}
+            </button>
             <select aria-label="Image size" className="input !w-auto" value={imageSize} onChange={(e) => setImageSize(e.target.value)}>
               <option value="1024x1024">Square</option>
               <option value="1024x1536">Portrait</option>
