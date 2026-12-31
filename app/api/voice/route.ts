@@ -14,7 +14,7 @@ const schema = z.object({ text: z.string().trim().min(1).max(4000) });
 // 2. Sybil /audio/speech, only if SYBIL_VOICE_MODEL is set. As of 2026-12-31 Sybil
 //    returns 404 "Unknown endpoint." for this route and lists no voice model, so this
 //    stays off until Sybil actually opens it — then set the model name, no code change.
-// 3. Otherwise 501 with fallback:"browser" and the client uses speechSynthesis (free).
+// 3. Otherwise 501 and the client uses on-device Kokoro-82M, then speechSynthesis.
 export async function POST(req: Request) {
   const originError = requireSameOrigin(req);
   if (originError) return originError;
