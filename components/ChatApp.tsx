@@ -1,6 +1,9 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import VoicePlayer from './VoicePlayer';
+import VoiceInput from './VoiceInput';
+import { speakText } from './voice';
 
 type Msg = { id: string; role: string; content: string };
 type Conv = { id: string; title?: string; preview?: string };
@@ -17,6 +20,8 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
   const [imageSize, setImageSize] = useState('1024x1024');
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  useEffect(() => { try { setAutoSpeak(localStorage.getItem('mc-auto-speak') === '1'); } catch { /* noop */ } }, []);
   const bottom = useRef<HTMLDivElement | null>(null);
 
   async function load(): Promise<Conv[]> {
@@ -89,6 +94,7 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
         full += dec.decode(value, { stream: true });
         setMsgs((m) => m.map((x) => (x.id === aid ? { ...x, content: full } : x)));
       }
+      if (autoSpeak && full.trim()) speakText(full);
       await load();
       if (nid && nid !== active) setActive(nid);
       if (settings.memoryEnabled && (nid || active)) {
@@ -212,6 +218,17 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
         <header className="flex items-center gap-3 px-4 py-3 border-b border-white/10">
           <button className="btn btn-ghost lg:hidden" onClick={() => setOpen(true)}>☰</button>
           <h1 className="font-semibold">{companionName}</h1>
+          <button
+            className="btn btn-ghost ml-auto text-xs"
+            title="Speak her replies out loud automatically"
+            onClick={() => {
+              const v = !autoSpeak;
+              setAutoSpeak(v);
+              try { localStorage.setItem('mc-auto-speak', v ? '1' : '0'); } catch { /* noop */ }
+            }}
+          >
+            {autoSpeak ? '🔊 Auto-voice on' : '🔇 Auto-voice off'}
+          </button>
         </header>
         <section className="flex-1 overflow-y-auto px-4 py-6">
           <div className="max-w-3xl mx-auto space-y-4">
@@ -230,7 +247,12 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
                         <a className="mt-2 inline-block text-xs underline" href={img[1]} download>Download image</a>
                       </span>
                     );
-                    return m.content || '…';
+                    return (
+                      <span className="block">
+                        {m.content || '…'}
+                        {m.role === 'assistant' && m.content && <VoicePlayer text={m.content} />}
+                      </span>
+                    );
                   })()}
                 </div>
               </div>
@@ -240,7 +262,7 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
         </section>
         {error && <p className="text-red-300 text-sm px-4">{error}</p>}
         <div className="p-3 border-t border-white/10">
-          <div className="max-w-3xl mx-auto flex gap-2">
+          <div className="max-w-3xl mx-auto flex flex-wrap gap-2">
             <textarea
               className="input flex-1"
               rows={1}
@@ -249,7 +271,11 @@ export default function ChatApp({ initialSettings, initialUser }: any) {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
               }}
-              placeholder={'Message ' + companionName + ' — or describe an image and tap Image'}
+              placeholder={'Message ' + companionName + ' — type, tap Talk, or describe an image'}
+            />
+            <VoiceInput
+              onResult={(t) => setInput((v) => (v ? v.replace(/\s+$/, '') + ' ' + t : t))}
+              onError={(msg) => setError(msg)}
             />
             <select aria-label="Image size" className="input !w-auto" value={imageSize} onChange={(e) => setImageSize(e.target.value)}>
               <option value="1024x1024">Square</option>

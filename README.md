@@ -7,4 +7,6 @@ Private single-user adult AI companion. Next.js 14 + Prisma/Postgres + Sybil Ope
 4. Open /setup once with SETUP_TOKEN, create account, confirm 18+.
 ## Deploy (only on approval)
 Vercel + Neon: set same env vars in Vercel, build command `prisma generate && prisma migrate deploy && next build`. Do not deploy publicly without approval.
-Voice is Stage 7, not included yet.
+## Voice
+- 🔊 Speak under each reply + Auto-voice toggle in the chat header; 🎤 Talk dictates into the message box (Chrome/Android Web Speech API, then tap Send).
+- Server voice is optional: set ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID (server-only env) for ElevenLabs audio via /api/voice. Sybil /audio/speech returned 404 "Unknown endpoint." on 2026-12-31 and Sybil lists no voice model; if Sybil opens it, set SYBIL_VOICE_MODEL and it is used with no code change. With neither set, Speak falls back to the phone/browser voice, free.
