@@ -10,11 +10,18 @@ export const maxDuration = 60;
 const schema = z.object({ text: z.string().trim().min(1).max(4000) });
 
 // Server voice, in order:
-// 1. ElevenLabs, only if ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID are set (server-only).
-// 2. Sybil /audio/speech, only if SYBIL_VOICE_MODEL is set. As of 2026-12-31 Sybil
+// 1. Fish Audio, only if FISH_API_KEY is set (server-only). The model is
+//    hardcoded to s3-pro-free, the $0 testing model, so this can never bill
+//    the account. Never send s2.1-pro-free: it was switched off 2026-11-30
+//    and now bills as the paid model. Voice defaults to Sarah (Fish Official,
+//    English female); override with FISH_VOICE_ID.
+// 2. ElevenLabs, only if ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID are set (server-only).
+// 3. Sybil /audio/speech, only if SYBIL_VOICE_MODEL is set. As of 2026-12-31 Sybil
 //    returns 404 "Unknown endpoint." for this route and lists no voice model, so this
 //    stays off until Sybil actually opens it — then set the model name, no code change.
-// 3. Otherwise 501 and the client uses on-device Kokoro-82M, then speechSynthesis.
+// 4. Otherwise 501 and the client uses on-device Kokoro-82M, then speechSynthesis.
+// Any provider failure returns 502 with fallback:'browser', and the client
+// falls through to Kokoro, then speechSynthesis.
 export async function POST(req: Request) {
   const originError = requireSameOrigin(req);
   if (originError) return originError;
@@ -25,6 +32,46 @@ export async function POST(req: Request) {
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return jsonError('Nothing to speak (4000 characters max).', 400);
   const text = parsed.data.text;
+
+  const fishKey = process.env.FISH_API_KEY;
+  if (fishKey) {
+    try {
+      const r = await fetch('https://api.fish.audio/v1/tts', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + fishKey,
+          'Content-Type': 'application/json',
+          // Hardcoded free model. An unknown model name is served and billed
+          // as paid s3-pro, so this spelling must stay exact.
+          model: 's3-pro-free',
+        },
+        body: JSON.stringify({
+          text,
+          format: 'mp3',
+          language: 'en',
+          reference_id: process.env.FISH_VOICE_ID || '933563129e564b19a115bedd57b7406a',
+        }),
+        signal: AbortSignal.timeout(55000),
+      });
+      if (!r.ok) {
+        console.error('Fish Audio TTS error:', r.status);
+        return Response.json(
+          { error: 'Fish Audio voice failed (' + r.status + ').', fallback: 'browser' },
+          { status: 502 },
+        );
+      }
+      const audio = await r.arrayBuffer();
+      if (audio.byteLength < 1000) {
+        return Response.json({ error: 'Fish Audio returned no audio.', fallback: 'browser' }, { status: 502 });
+      }
+      return new Response(audio, {
+        headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-Voice-Provider': 'fish-audio' },
+      });
+    } catch (error) {
+      console.error('Fish Audio TTS error:', error);
+      return Response.json({ error: 'Fish Audio voice unreachable.', fallback: 'browser' }, { status: 502 });
+    }
+  }
 
   const elevenKey = process.env.ELEVENLABS_API_KEY;
   const elevenVoice = process.env.ELEVENLABS_VOICE_ID;

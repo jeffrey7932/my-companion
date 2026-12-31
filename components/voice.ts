@@ -1,7 +1,8 @@
 'use client';
 
 // Shared speak/stop for the Speak button and auto-speak.
-// Order: server voice (/api/voice: ElevenLabs or Sybil, only if configured)
+// Order: server voice (/api/voice: Fish Audio s3-pro-free, then ElevenLabs
+// or Sybil, each only if configured)
 // -> Kokoro-82M on this device (public/kokoro-worker.js, voice af_heart,
 //    ~93 MB model download on first use, cached after, no key, no server)
 // -> phone/browser speechSynthesis (free fallback if Kokoro fails).

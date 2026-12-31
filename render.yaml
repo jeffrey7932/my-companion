@@ -20,6 +20,8 @@ services:
         sync: false
       - key: SETUP_TOKEN
         generateValue: true
+      - key: FISH_API_KEY
+        sync: false
 databases:
   - name: my-companion-db
     plan: free
