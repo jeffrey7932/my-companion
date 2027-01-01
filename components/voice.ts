@@ -220,6 +220,51 @@ function speakWithBrowser(text: string, gen: number, onDone: () => void) {
   next();
 }
 
+// Split into sentence-sized chunks of at most max chars for server TTS.
+function chunkForServer(text: string, max: number): string[] {
+  const sentences = text.match(/[^.!?…]+[.!?…]*\s*/g)?.map((s) => s.trim()).filter(Boolean) || [text];
+  const chunks: string[] = [];
+  let cur = '';
+  for (const s of sentences) {
+    if (s.length > max) {
+      if (cur) { chunks.push(cur); cur = ''; }
+      for (let i = 0; i < s.length; i += max) chunks.push(s.slice(i, i + max));
+    } else if ((cur + ' ' + s).trim().length > max) {
+      chunks.push(cur);
+      cur = s;
+    } else {
+      cur = cur ? cur + ' ' + s : s;
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks.length ? chunks : [text];
+}
+
+// Play one audio blob to completion. Resolves on end, error, or stop.
+function playBlob(blob: Blob, gen: number): Promise<void> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    currentUrl = url;
+    const audio = new Audio(url);
+    currentAudio = audio;
+    const done = () => {
+      try { URL.revokeObjectURL(url); } catch { /* noop */ }
+      if (currentUrl === url) currentUrl = null;
+      if (currentAudio === audio) currentAudio = null;
+      resolve();
+    };
+    audio.onended = done;
+    audio.onerror = done;
+    audio.play().catch(done);
+    // If stopSpeaking() paused us, onended never fires; poll generation.
+    const iv = window.setInterval(() => {
+      if (gen !== generation) { window.clearInterval(iv); done(); }
+      else if (audio.ended) window.clearInterval(iv);
+    }, 500);
+    audio.addEventListener('ended', () => window.clearInterval(iv));
+  });
+}
+
 export async function speakText(
   rawText: string,
   opts?: { onStart?: () => void; onDone?: () => void; onProvider?: (p: string) => void },
@@ -233,36 +278,45 @@ export async function speakText(
 
   let serverNote = '';
   // 1. Server voice, only if configured (501 otherwise, answered fast).
-  try {
-    const r = await fetch('/api/voice', {
+  // Fish s3-pro-free is slow (~30s short line, ~42s per 600 chars measured
+  // 2027-01-01), so one request for a full reply times out. Split into
+  // ~450-char sentence chunks, fetch them in parallel (same wall time as
+  // one chunk), and play them back in order as each lands.
+  const chunks = chunkForServer(text, 450);
+  opts?.onProvider?.('server voice loading…');
+  const fetches = chunks.map((chunk) =>
+    fetch('/api/voice', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
-    if (gen !== generation) return;
-    if (!r.ok) {
-      // Surface why server voice did not speak (e.g. Fish 401, or 501 no
-      // FISH_API_KEY set) instead of silently falling back to Kokoro.
-      const j: any = await r.json().catch(() => null);
-      if (j?.error) serverNote = String(j.error).slice(0, 120);
-    }
-    if (r.ok) {
-      const blob = await r.blob();
-      if (gen !== generation) return;
-      if (blob.size > 0) {
-        opts?.onProvider?.(r.headers.get('x-voice-provider') || 'server');
-        const url = URL.createObjectURL(blob);
-        currentUrl = url;
-        const audio = new Audio(url);
-        currentAudio = audio;
-        audio.onended = () => { if (gen === generation) { stopSpeaking(); onDone(); } };
-        audio.onerror = () => { if (gen === generation) void kokoroThenBrowser(); };
-        await audio.play();
-        return;
+      body: JSON.stringify({ text: chunk }),
+    }).then(async (r) => {
+      if (!r.ok) {
+        const j: any = await r.json().catch(() => null);
+        throw new Error(j?.error ? String(j.error).slice(0, 160) : 'Server voice failed (' + r.status + ').');
       }
+      const blob = await r.blob();
+      if (!blob.size) throw new Error('Server voice returned no audio.');
+      return { blob, provider: r.headers.get('x-voice-provider') || 'server' };
+    }),
+  );
+  // Avoid unhandled rejections for chunks we may never reach.
+  fetches.forEach((p) => p.catch(() => {}));
+  try {
+    for (let i = 0; i < fetches.length; i++) {
+      const { blob, provider } = await fetches[i];
+      if (gen !== generation) return;
+      opts?.onProvider?.(provider);
+      await playBlob(blob, gen);
+      if (gen !== generation) return;
     }
-  } catch {
+    stopSpeaking();
+    onDone();
+    return;
+  } catch (e: any) {
     if (gen !== generation) return;
+    // Surface why server voice did not speak (e.g. Fish 401, timeout, or
+    // 501 no FISH_API_KEY set) instead of silently falling back to Kokoro.
+    serverNote = String(e?.message || 'Server voice unreachable.').slice(0, 160);
   }
 
   // 2. Kokoro on-device, 3. browser voice.

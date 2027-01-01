@@ -5,7 +5,7 @@ import { rateLimit } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 const schema = z.object({ text: z.string().trim().min(1).max(4000) });
 
@@ -43,7 +43,8 @@ export async function POST(req: Request) {
   const user = await getCurrentUser();
   if (!user) return jsonError('Unauthorized.', 401);
   if (!user.ageConfirmedAt) return jsonError('Confirm 18+ first.', 403);
-  if (!rateLimit('voice:' + user.id, 30, 60000).ok) return jsonError('Too fast.', 429);
+  // Client sends long replies as parallel ~450-char chunks, so allow bursts.
+  if (!rateLimit('voice:' + user.id, 120, 60000).ok) return jsonError('Too fast.', 429);
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return jsonError('Nothing to speak (4000 characters max).', 400);
   const text = parsed.data.text;
@@ -66,12 +67,18 @@ export async function POST(req: Request) {
           language: 'en',
           reference_id: process.env.FISH_VOICE_ID || '933563129e564b19a115bedd57b7406a',
         }),
-        signal: AbortSignal.timeout(55000),
+        // s3-pro-free is slow: measured 2027-01-01, ~30s for one short
+        // line and ~42s for 600 chars. The old 55s timeout aborted full
+        // replies and surfaced as "unreachable". Client chunks long text
+        // to ~450 chars and fetches chunks in parallel; 120s per chunk
+        // leaves headroom for free-tier queueing.
+        signal: AbortSignal.timeout(120000),
       });
       if (!r.ok) {
-        console.error('Fish Audio TTS error:', r.status);
+        const detail = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
+        console.error('Fish Audio TTS error:', r.status, detail);
         return Response.json(
-          { error: 'Fish Audio voice failed (' + r.status + ').', fallback: 'browser' },
+          { error: 'Fish Audio voice failed (' + r.status + (detail ? ': ' + detail : '') + ').', fallback: 'browser' },
           { status: 502 },
         );
       }
@@ -82,9 +89,13 @@ export async function POST(req: Request) {
       return new Response(audio, {
         headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-Voice-Provider': 'fish-audio' },
       });
-    } catch (error) {
-      console.error('Fish Audio TTS error:', error);
-      return Response.json({ error: 'Fish Audio voice unreachable.', fallback: 'browser' }, { status: 502 });
+    } catch (error: any) {
+      console.error('Fish Audio TTS error:', error?.name, error?.message);
+      const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      return Response.json(
+        { error: timedOut ? 'Fish Audio timed out (free model slow).' : 'Fish Audio voice unreachable.', fallback: 'browser' },
+        { status: 502 },
+      );
     }
   }
 
