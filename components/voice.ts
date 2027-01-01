@@ -231,6 +231,7 @@ export async function speakText(
   const gen = generation;
   opts?.onStart?.();
 
+  let serverNote = '';
   // 1. Server voice, only if configured (501 otherwise, answered fast).
   try {
     const r = await fetch('/api/voice', {
@@ -239,6 +240,12 @@ export async function speakText(
       body: JSON.stringify({ text }),
     });
     if (gen !== generation) return;
+    if (!r.ok) {
+      // Surface why server voice did not speak (e.g. Fish 401, or 501 no
+      // FISH_API_KEY set) instead of silently falling back to Kokoro.
+      const j: any = await r.json().catch(() => null);
+      if (j?.error) serverNote = String(j.error).slice(0, 120);
+    }
     if (r.ok) {
       const blob = await r.blob();
       if (gen !== generation) return;
@@ -263,10 +270,10 @@ export async function speakText(
 
   async function kokoroThenBrowser() {
     if (gen !== generation) return;
-    const ok = await speakWithKokoro(text, gen, onDone, opts?.onProvider);
+    const ok = await speakWithKokoro(text, gen, onDone, (p) => opts?.onProvider?.(serverNote ? serverNote + ' → ' + p : p));
     if (gen !== generation) return;
     if (!ok) {
-      opts?.onProvider?.('browser voice');
+      opts?.onProvider?.(serverNote ? serverNote + ' → browser voice' : 'browser voice');
       speakWithBrowser(text, gen, onDone);
     }
   }

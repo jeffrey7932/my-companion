@@ -22,6 +22,21 @@ const schema = z.object({ text: z.string().trim().min(1).max(4000) });
 // 4. Otherwise 501 and the client uses on-device Kokoro-82M, then speechSynthesis.
 // Any provider failure returns 502 with fallback:'browser', and the client
 // falls through to Kokoro, then speechSynthesis.
+// Authenticated status check: reports only whether each server voice is
+// configured (booleans, never key values), so a missing FISH_API_KEY in the
+// host environment is visible instead of silently falling back to Kokoro.
+export async function GET() {
+  const user = await getCurrentUser();
+  if (!user) return jsonError('Unauthorized.', 401);
+  return Response.json({
+    fishConfigured: Boolean(process.env.FISH_API_KEY?.trim()),
+    fishVoiceId: process.env.FISH_VOICE_ID || '933563129e564b19a115bedd57b7406a',
+    elevenConfigured: Boolean(process.env.ELEVENLABS_API_KEY?.trim() && process.env.ELEVENLABS_VOICE_ID),
+    sybilVoiceConfigured: Boolean(process.env.SYBIL_VOICE_MODEL && process.env.SYBIL_API_KEY),
+    fallback: 'kokoro-then-browser',
+  });
+}
+
 export async function POST(req: Request) {
   const originError = requireSameOrigin(req);
   if (originError) return originError;
@@ -33,7 +48,7 @@ export async function POST(req: Request) {
   if (!parsed.success) return jsonError('Nothing to speak (4000 characters max).', 400);
   const text = parsed.data.text;
 
-  const fishKey = process.env.FISH_API_KEY;
+  const fishKey = process.env.FISH_API_KEY?.trim();
   if (fishKey) {
     try {
       const r = await fetch('https://api.fish.audio/v1/tts', {
@@ -73,7 +88,7 @@ export async function POST(req: Request) {
     }
   }
 
-  const elevenKey = process.env.ELEVENLABS_API_KEY;
+  const elevenKey = process.env.ELEVENLABS_API_KEY?.trim();
   const elevenVoice = process.env.ELEVENLABS_VOICE_ID;
   if (elevenKey && elevenVoice) {
     try {
