@@ -8,7 +8,47 @@ export async function listModels(){const r=await fetch(`${base()}/models`,{heade
 export async function resolveModel(p?:string|null){const m=await listModels();if(p&&m.includes(p)&&!isImageModel(p)&&!VIDEO_MODELS.includes(p))return p;throw new Error('Choose an available chat model in Settings.')}
 export async function resolveImageModel(p?:string|null){const m=await listModels();const available=IMAGE_MODELS.filter(x=>m.includes(x));if(p&&available.includes(p))return p;if(available[0])return available[0];throw new Error('No Sybil image model is listed right now.')}
 export type GeneratedImageResult={bytes:Buffer;mime:string;model:string};
+// Pollinations free tier: no key/card, safe=false (NSFW-capable), private=true.
+// Verified live 2027-01-01: SFW + adult lingerie prompts both HTTP 200 JPEG ~5s.
+// Limits: ~1 req/45s per IP (402/429 + Retry-After), watermark, prompt in URL
+// (public cache), output scaled to ~665x886. Optional POLLINATIONS_API_KEY
+// (free account at enter.pollinations.ai) raises limits / removes watermark.
+async function generatePollinations(o:{prompt:string;size?:string}):Promise<GeneratedImageResult>{
+  const dims:Record<string,[number,number]>={'1024x1024':[768,768],'1024x1536':[768,1024],'1536x1024':[1024,768]};
+  const [w,h]=dims[o.size||'1024x1024']||[768,768];
+  const seed=Math.floor(Math.random()*1e9);
+  const url=`https://image.pollinations.ai/prompt/${encodeURIComponent(o.prompt)}?width=${w}&height=${h}&seed=${seed}&private=true&safe=false&nologo=true`;
+  const hdrs:Record<string,string>={'User-Agent':'Mozilla/5.0 (MyCompanion)'};
+  if(process.env.POLLINATIONS_API_KEY)hdrs.Authorization=`Bearer ${process.env.POLLINATIONS_API_KEY.trim()}`;
+  let lastErr='';
+  for(let attempt=0;attempt<3;attempt++){
+    const r=await fetch(url,{headers:hdrs,cache:'no-store',signal:AbortSignal.timeout(90000)}).catch((e:any)=>{lastErr=e?.message||'network';return null});
+    if(r&&r.ok&&(r.headers.get('content-type')||'').startsWith('image/')){
+      const bytes=Buffer.from(await r.arrayBuffer());
+      if(bytes.length>1000)return{bytes,mime:(r.headers.get('content-type')||'image/jpeg').split(';')[0],model:'pollinations/sana (free)'};
+      lastErr='empty image';
+    }else if(r){
+      lastErr='Pollinations '+r.status;
+      if(r.status===402||r.status===429){
+        const wait=Math.min(50,parseInt(r.headers.get('retry-after')||'20',10)||20);
+        if(attempt<2){await new Promise(res=>setTimeout(res,wait*1000));continue}
+        throw new Error('Free image limit hit — wait about a minute and tap Image again. ('+lastErr+')');
+      }
+    }
+    if(attempt<2)await new Promise(res=>setTimeout(res,3000));
+  }
+  throw new Error('Pollinations free image failed: '+lastErr);
+}
 export async function generateImage(o:{model:string;prompt:string;size?:string}):Promise<GeneratedImageResult>{
+  // Free Pollinations first (Sybil image models still 403 "coming soon" as of
+  // 2026-12-31); fall back to Sybil so it takes over automatically if opened.
+  try{return await generatePollinations(o)}catch(pollErr:any){
+    try{return await generateSybilImage(o)}catch(sybErr:any){
+      throw new Error(pollErr?.message+' Sybil fallback: '+(sybErr?.message||'failed'));
+    }
+  }
+}
+async function generateSybilImage(o:{model:string;prompt:string;size?:string}):Promise<GeneratedImageResult>{
   const r=await fetch(`${base()}/images/generations`,{method:'POST',headers:headers(),body:JSON.stringify({model:o.model,prompt:o.prompt,n:1,size:o.size||'1024x1024',response_format:'b64_json'})});
   const j:any=await r.json().catch(()=>null);
   if(!r.ok){const msg=j?.error?.message||j?.message||('Image service error ('+r.status+').');throw new Error(String(msg).slice(0,300));}
